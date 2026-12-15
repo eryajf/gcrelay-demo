@@ -1,0 +1,78 @@
+name: Cleanup Stale Sandbox PRs and Issues
+
+on:
+  schedule:
+    # 每天 UTC 03:00 (北京时间 11:00) 自动清理超过 72 小时无活动的体验 PR 与测试 Issue
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close stale sandbox PRs and non-seed issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const cutoffMs = Date.now() - 72 * 60 * 60 * 1000;
+            const { owner, repo } = context.repo;
+
+            // 1. Close stale open PRs
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            for (const pr of prs) {
+              const updatedAt = Date.parse(pr.updated_at);
+              if (Number.isNaN(updatedAt) || updatedAt >= cutoffMs) continue;
+              const labels = (pr.labels || []).map((l) => (l.name || '').toLowerCase());
+              if (labels.includes('keep') || labels.includes('seed-knowledge')) continue;
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body: '感谢体验 gcrelay 官方沙盒！该测试 PR 已超过 72 小时无活动，系统已自动关闭以保持体验仓整洁；欢迎随时开启新的测试 PR。',
+              });
+              await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: pr.number,
+                state: 'closed',
+              });
+            }
+
+            // 2. Close stale open test Issues (never touch seed-knowledge issues)
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              const updatedAt = Date.parse(issue.updated_at);
+              if (Number.isNaN(updatedAt) || updatedAt >= cutoffMs) continue;
+              const labels = (issue.labels || []).map((l) => (l.name || '').toLowerCase());
+              if (labels.includes('seed-knowledge') || labels.includes('keep')) continue;
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: '感谢体验 gcrelay Issue AI 助手！该测试 Issue 已超过 72 小时无活动，系统已自动关闭以保持体验仓整洁。',
+              });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'completed',
+              });
+            }
